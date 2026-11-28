@@ -176,6 +176,6 @@ class GreedyTokenizer:
             min_frequency=data["min_frequency"],
             max_token_len=data["max_token_len"]
         )
-        tokenizer.token_counts = data["token_counts"]
+        tokenizer.token_counts = Counter(data["token_counts"])
         tokenizer._rebuild_vocab()
         return tokenizer

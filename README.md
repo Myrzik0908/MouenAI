@@ -24,7 +24,7 @@ A transformer engine in C99 with OpenMP, cache-friendly data layout, and a Pytho
 
 1. Clone the repository:
 ```bash
-git clone https://github.com/yourname/MouenAI.git
+git clone https://github.com/Myrzik0908/MouenAI.git
 cd MouenAI
 ```
 

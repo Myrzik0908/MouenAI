@@ -6,7 +6,7 @@ tok = Tokenizer(TokenizerType.TOK_GREEDY)
 
 # Example of creating a model and workspaces
 mod = Model()
-mod.create(2, 4096, 256, 8, 4, 1024, 1e-3)
+mod.create(2, 4096, 256, 8, 4, 1024, 1e-3, 10000.0)
 mod.init_model(0.02)
 mod.init_workspace(WorkspaceType.ENGINE_TRAINING, 512)
 mod.init_train()

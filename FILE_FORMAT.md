@@ -29,12 +29,13 @@ The model consists of the following fields:
 - **File Version**: An unsigned 32-bit integer indicating the version of the file format.
 - **Model Configuration**: 
   - `vocab_size`: An unsigned 64-bit integer representing the vocabulary size.
-  - `position_size`: An unsigned 64-bit integer representing the position size.
+  - `max_seq_len`: An unsigned 64-bit integer representing the maximum sequence length.
   - `d_model`: An unsigned 64-bit integer representing the dimensionality of the model.
   - `num_heads`: An unsigned 64-bit integer representing the number of attention heads.
   - `num_layers`: An unsigned 64-bit integer representing the number of transformer layers.
   - `ffn_dim`: An unsigned 64-bit integer representing the dimensionality of the feedforward network.
   - `eps`: A float representing the epsilon value for numerical stability.
+  - `rope_theta`: A float representing the base frequency for rotary position embeddings (RoPE).
 - **Model Weights**: A sequence of floats representing the model weights.
 - **Model Gradients**: A sequence of floats representing the gradients of the model.
 - **Optimizer Steps**: An unsigned 64-bit integer representing the number of optimizer steps.

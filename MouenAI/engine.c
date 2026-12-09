@@ -68,15 +68,16 @@ int _build_type(void) {
 
 Model* CreateModel(
 	const size_t vocab_size,
-	const size_t position_size,
+	const size_t max_seq_len,
 	const size_t d_model,
 	const size_t num_heads,
 	const size_t num_layers,
 	const size_t ffn_dim,
-	const float eps
+	const float eps,
+	const float rope_theta
 ) {
 	// Protection against zero values
-	if (vocab_size < 1 || position_size < 1 || d_model < 1 ||
+	if (vocab_size < 1 || max_seq_len < 1 || d_model < 1 ||
 		num_heads < 1 || num_layers < 1 || ffn_dim < 1) {
 		printf("Incorrect dimensions specified\n");
 		return NULL;
@@ -101,7 +102,7 @@ Model* CreateModel(
 
 	// Saving the model settings.
 	config->vocab_size = vocab_size;
-	config->position_size = position_size;
+	config->max_seq_len = max_seq_len;
 	config->d_model = d_model;
 	config->num_heads = num_heads;
 	config->num_layers = num_layers;
@@ -110,9 +111,9 @@ Model* CreateModel(
 	config->head_dim = head_dim;
 	config->layer_size = layer_size;
 	config->head_size = d_model * head_dim;
+	config->rope_theta = rope_theta;
 
 	size_t size_model = vocab_size * d_model +
-						position_size * d_model +
 						layer_size * num_layers +
 						d_model * vocab_size;
 
@@ -171,6 +172,7 @@ void FreeModel(Model** model) {
 #if MOUEN_TRAINING
 		if (m->weights->grad) free(m->weights->grad);
 #endif
+		if (m->weights->rope_cache) free(m->weights->rope_cache);
 		free(m->weights);
 	}
 	if (m->workspace) {
@@ -202,7 +204,7 @@ void ShowDetails(Model* self) {
 	printf("### Details:\n");
 	printf(" # Config:\n");
 	printf("  - vocab_size(user): %zu\n", config->vocab_size);
-	printf("  - position_size(user): %zu\n", config->position_size);
+	printf("  - max_seq_len(user): %zu\n", config->max_seq_len);
 	printf("  - d_model(user): %zu\n", config->d_model);
 	printf("  - num_heads(user): %zu\n", config->num_heads);
 	printf("  - head_dim(automatically): %zu\n", config->head_dim);
@@ -210,6 +212,8 @@ void ShowDetails(Model* self) {
 	printf("  - ffn_dim(user): %zu\n", config->ffn_dim);
 	printf("  - layer_size(automatically): %zu\n", config->layer_size);
 	printf("  - head_size(automatically): %zu\n", config->head_size);
+	printf("  - eps(user): %f\n", config->eps);
+	printf("  - rope_theta(user): %f\n", config->rope_theta);
 	printf(" # Weights:\n");
 	printf("  - total: %zu\n", weights->size_model);
 	printf("  - data pointer: %p\n", weights->data);
@@ -228,7 +232,7 @@ void ShowDetails(Model* self) {
 		// import settings
 		size_t d_mod = config->d_model;
 		size_t vocd = config->vocab_size;
-		size_t posd = config->position_size;
+		size_t posd = config->max_seq_len;
 		size_t ffd = config->ffn_dim;
 		size_t head_dim = config->head_dim;
 		size_t num_layers = config->num_layers;
@@ -294,6 +298,37 @@ static inline void set_array(
 	*bias += step;
 }
 
+static inline void init_rope_cache(Weights* weights, const size_t max_seq_len, const size_t head_dim, const float rope_theta) {
+	if (!weights) return;
+
+	const size_t half_dim = head_dim / 2;
+	const size_t size_table_cache = max_seq_len * half_dim; 
+	weights->rope_cache = malloc(2 * size_table_cache * sizeof(*weights->rope_cache)); // we multiply by 2 because memory is allocated for sin and cos
+	if (!weights->rope_cache) {
+		fprintf(stderr, "Failed to allocate memory for the rope cache array.\n");
+		return;
+	}
+
+	float* sin_cache = weights->rope_cache; // (seq_len, head_dim / 2)
+	float* cos_cache = &weights->rope_cache[size_table_cache]; // (seq_len, head_dim / 2)
+
+	const double d = -2.0 / (double)head_dim;
+#pragma omp parallel for
+	for (size_t i = 0; i < max_seq_len; i++) {
+		for (size_t j = 0; j < half_dim; j++) {
+			size_t idx = i * half_dim + j;
+			double theta = pow((double)rope_theta, d * j);
+
+			double alpha = (double)i * theta;
+			sin_cache[idx] = (float)sin(alpha);
+			cos_cache[idx] = (float)cos(alpha);
+		}
+	}
+
+	weights->sin_cache = sin_cache;
+	weights->cos_cache = cos_cache;
+}
+
 void InitModel(
 	Model* model,
 	const float stddev
@@ -305,7 +340,7 @@ void InitModel(
 	// import settings
 	size_t d_mod = config->d_model;
 	size_t vocd = config->vocab_size;
-	size_t posd = config->position_size;
+	size_t posd = config->max_seq_len;
 	size_t ffd = config->ffn_dim;
 	size_t size_model = weights->size_model;
 
@@ -322,8 +357,6 @@ void InitModel(
 		size_t bias = 0;
 		// embedding
 		set_array(&weights->data[bias], &weights->embedding, &bias, vocd * d_mod, stddev);
-		// positional
-		set_array(&weights->data[bias], &weights->positional, &bias, posd * d_mod, stddev * 0.5f);
 		// layers
 		for (size_t layer = 0; layer < config->num_layers; layer++) {
 			// gamma
@@ -381,7 +414,7 @@ int InitWorkspace(
 	// import settings
 	size_t d_mod = config->d_model;
 	size_t vocd = config->vocab_size;
-	size_t posd = config->position_size;
+	size_t posd = config->max_seq_len;
 	size_t ffd = config->ffn_dim;
 	size_t num_layers = config->num_layers;
 	size_t head_dim = config->head_dim;
@@ -731,6 +764,38 @@ static inline void Scaled_Dot_Product_Attention(
 	}
 }
 
+static inline void rope_rotate_forward(
+	float* restrict x,
+	const float* restrict sin_cache,
+	const float* restrict cos_cache,
+	const size_t rows,
+	const size_t cols,
+	const size_t pos
+) {
+	if (!x || !sin_cache || !cos_cache) return;
+
+	size_t half_dim = cols / 2; // sin/cos: (seq_len, head_dim / 2)
+#pragma omp for
+	for (size_t i = 0; i < rows; i++) {
+		float* restrict x_row = &x[i * cols];
+		const float* restrict sin_row = &sin_cache[(i + pos) * half_dim];
+		const float* restrict cos_row = &cos_cache[(i + pos) * half_dim];
+
+#pragma omp simd
+		for (size_t j = 0; j < half_dim; j++) {
+			const size_t j2 = 2 * j;
+			float x0 = x_row[j2]; // 0, 2, 4, 6, ...
+			float x1 = x_row[j2 + 1]; // 1, 3, 5, 7, ...
+
+			float s = sin_row[j];
+			float c = cos_row[j];
+
+			x_row[j2] = x0 * c - x1 * s;
+			x_row[j2 + 1] = x0 * s + x1 * c;
+		}
+	}
+}
+
 size_t InferenceStep(
 	Model* model,
 	const size_t* inputs,
@@ -756,7 +821,7 @@ size_t InferenceStep(
 	const size_t d_mod = config->d_model;
 	const size_t head_dim = config->head_dim;
 	const size_t vocd = config->vocab_size;
-	const size_t posd = config->position_size;
+	const size_t posd = config->max_seq_len;
 	const size_t ffd = config->ffn_dim;
 	const size_t layer_size = config->layer_size;
 	const size_t num_layers = config->num_layers;
@@ -766,7 +831,8 @@ size_t InferenceStep(
 
 	// Weights data
 	const float* restrict embedding = weights->embedding;
-	const float* restrict positional = weights->positional;
+	const float* restrict sin_cache = weights->sin_cache;
+	const float* restrict cos_cache = weights->cos_cache;
 	const float* restrict gamma1 = weights->gamma1;
 	const float* restrict beta1 = weights->beta1;
 	const float* restrict W_q = weights->W_q;
@@ -835,11 +901,8 @@ size_t InferenceStep(
 			size_t idx = i + pos;
 			float* restrict x_row = &x[i * d_mod];
 			const float* restrict emb_row = &embedding[inputs[idx] * d_mod];
-			const float* restrict pos_row = &positional[idx * d_mod];
-#pragma omp simd
-			for (size_t j = 0; j < d_mod; j++) {
-				x_row[j] = emb_row[j] + pos_row[j];
-			}
+
+			memcpy(x_row, emb_row, d_mod * sizeof(*x_row));
 		}
 
 		for (size_t layer = 0; layer < num_layers; layer++) {
@@ -889,6 +952,10 @@ size_t InferenceStep(
 						matmul(y, h_w_q, q, chunk, d_mod, head_dim); // (chunk, head_dim)
 						matmul(y, h_w_k, h_k, chunk, d_mod, head_dim); // (chunk, head_dim)
 						matmul(y, h_w_v, h_v, chunk, d_mod, head_dim); // (chunk, head_dim)
+
+						rope_rotate_forward(q, sin_cache, cos_cache, chunk, head_dim, pos);
+						rope_rotate_forward(h_k, sin_cache, cos_cache, chunk, head_dim, pos);
+
 
 						// (chunk, head_dim) @ (pos + chunk, head_dim).T => (chunk, pos+chunk)
 						Scaled_Dot_Product_Attention(q, h_k_cache, att, chunk, head_dim, pos + chunk, pos); 
@@ -1049,7 +1116,7 @@ int InitTrain(
 	// import settings
 	size_t d_mod = config->d_model;
 	size_t vocd = config->vocab_size;
-	size_t posd = config->position_size;
+	size_t posd = config->max_seq_len;
 	size_t ffd = config->ffn_dim;
 	size_t layer_size = config->layer_size;
 
@@ -1068,9 +1135,6 @@ int InitTrain(
 		// embedding
 		weights->grad_embedding = &weights->grad[bias];
 		bias += vocd * d_mod;
-		// positional
-		weights->grad_positional = &weights->grad[bias];
-		bias += posd * d_mod;
 		// gamma1
 		weights->grad_gamma1 = &weights->grad[bias];
 		bias += d_mod;
@@ -1126,6 +1190,38 @@ void OptimizerReset(
 	if (adamw->rmsprop) memset(adamw->rmsprop, 0, size * sizeof(*adamw->rmsprop));
 
 	workspace->batchs = 0;
+}
+
+static inline void rope_rotate_backward(
+	float* restrict x,
+	const float* restrict sin_cache,
+	const float* restrict cos_cache,
+	const size_t rows,
+	const size_t cols,
+	const size_t pos
+) {
+	if (!x || !sin_cache || !cos_cache) return;
+
+	size_t half_dim = cols / 2; // sin/cos: (seq_len, head_dim / 2)
+#pragma omp for
+	for (size_t i = 0; i < rows; i++) {
+		float* restrict x_row = &x[i * cols];
+		const float* restrict sin_row = &sin_cache[(i + pos) * half_dim];
+		const float* restrict cos_row = &cos_cache[(i + pos) * half_dim];
+
+#pragma omp simd
+		for (size_t j = 0; j < half_dim; j++) {
+			const size_t j2 = 2 * j;
+			float x0 = x_row[j2]; // 0, 2, 4, 6, ...
+			float x1 = x_row[j2 + 1]; // 1, 3, 5, 7, ...
+
+			float s = sin_row[j];
+			float c = cos_row[j];
+
+			x_row[j2] = x0 * c + x1 * s;
+			x_row[j2 + 1] = (-x0) * s + x1 * c;
+		}
+	}
 }
 
 static inline void layernorm_inf_train(
@@ -1307,7 +1403,7 @@ float TrainStep(
 		fprintf(stderr, "One of the parameters was not passed\n");
 		return NAN;
 	}
-	if (inputs_size == 0 || inputs_size > model->config->position_size) return NAN;
+	if (inputs_size == 0 || inputs_size > model->config->max_seq_len) return NAN;
 
 	// Obtaining class pointers
 	Config* config = model->config;
@@ -1323,7 +1419,7 @@ float TrainStep(
 	const size_t d_mod = config->d_model;
 	const size_t head_dim = config->head_dim;
 	const size_t vocd = config->vocab_size;
-	const size_t posd = config->position_size;
+	const size_t posd = config->max_seq_len;
 	const size_t ffd = config->ffn_dim;
 	const size_t layer_size = config->layer_size;
 	const size_t num_layers = config->num_layers;
@@ -1333,7 +1429,8 @@ float TrainStep(
 
 	// Weights data
 	const float* restrict embedding = weights->embedding;
-	const float* restrict positional = weights->positional;
+	const float* restrict sin_cache = weights->sin_cache;
+	const float* restrict cos_cache = weights->cos_cache;
 	const float* restrict gamma1 = weights->gamma1;
 	const float* restrict beta1 = weights->beta1;
 	const float* restrict W_q = weights->W_q;
@@ -1348,7 +1445,6 @@ float TrainStep(
 
 	// Weights grad
 	float* restrict grad_embedding = weights->grad_embedding;
-	float* restrict grad_positional = weights->grad_positional;
 	float* restrict grad_W_q = weights->grad_W_q;
 	float* restrict grad_W_k = weights->grad_W_k;
 	float* restrict grad_W_v = weights->grad_W_v;
@@ -1409,12 +1505,8 @@ float TrainStep(
 #pragma omp  parallel for
 	for (size_t i = 0; i < inputs_size; i++) {
 		const float* restrict emb_row = &embedding[inputs[i] * d_mod];
-		const float* restrict pos_row = &positional[i * d_mod];
 		float* restrict enc_row = &encoding[i * d_mod];
-#pragma omp simd
-		for (size_t j = 0; j < d_mod; j++) {
-			enc_row[j] = emb_row[j] + pos_row[j];
-		}
+		memcpy(enc_row, emb_row, d_mod * sizeof(*enc_row));
 	}
 	float* restrict layer_input = encoding;
 	// Layer Forward
@@ -1482,6 +1574,8 @@ float TrainStep(
 					matmul(l_inp, h_w_k, h_k, inputs_size, d_mod, head_dim); // (inps, head_dim)
 					matmul(l_inp, h_w_v, h_v, inputs_size, d_mod, head_dim); // (inps, head_dim)
 
+					rope_rotate_forward(h_q, sin_cache, cos_cache, inputs_size, head_dim, 0);
+					rope_rotate_forward(h_k, sin_cache, cos_cache, inputs_size, head_dim, 0);
 
 					Scaled_Dot_Product_Attention(h_q, h_k, att, inputs_size, head_dim, inputs_size, 0); // (inps, inps)
 
@@ -1836,6 +1930,12 @@ float TrainStep(
 					// dK = dAtt^T @ Q
 					matmulT_(datt, h_q, dK, inputs_size, inputs_size, head_dim);
 
+					// Rotate backward
+					// rotate(dQ)
+					rope_rotate_backward(dQ, sin_cache, cos_cache, inputs_size, head_dim, 0);
+					// rotate(dK)
+					rope_rotate_backward(dK, sin_cache, cos_cache, inputs_size, head_dim, 0);
+
 					// dW_q_h += ln1^T @ dQ       [inps, d_mod]^T @ [inps, head_dim] = [d_mod, head_dim]
 					matmulT_(l_inp, dQ, h_g_w_q, inputs_size, d_mod, head_dim);
 
@@ -1877,17 +1977,11 @@ float TrainStep(
 
 #pragma omp parallel
 	{
-		// Embedding and Position
+		// Embedding
 #pragma omp for
 		for (size_t i = 0; i < inputs_size; i++) {
 			const float* enc_row = &dY[i * d_mod];
 			float* emb_row = &grad_embedding[inputs[i] * d_mod];
-			float* pos_row = &grad_positional[i * d_mod];
-			// positional
-#pragma omp simd
-			for (size_t j = 0; j < d_mod; j++) {
-				pos_row[j] += enc_row[j];
-			}
 			// embedding
 			for (size_t j = 0; j < d_mod; j++) {
 #pragma omp atomic
@@ -2007,12 +2101,13 @@ void AttachTokenizer(
  * 4. model_size (required for integrity check) -> (uint64_t)
  * 5. Model configuration: 
  *         - vocab_size -> (uint64_t)
- *         - position_size -> (uint64_t)
+ *         - max_seq_len -> (uint64_t)
  *         - d_model -> (uint64_t)
  *         - num_heads -> (uint64_t)
  *         - num_layers -> (uint64_t)
  *         - ffn_dim -> (uint64_t)
  *         - eps -> (float)
+ *         - rope_theta -> (float)
  * 6. Model weights -> (float)
  * if with gradients:
  *     7. Model gradients -> (float)
@@ -2100,9 +2195,9 @@ int SaveModel(const Model* model, const int with_gradients, const char* filepath
 		return 1;
 	}
 
-	size_t_to_uint64_t = (uint64_t)config->position_size;
+	size_t_to_uint64_t = (uint64_t)config->max_seq_len;
 	if (fwrite(&size_t_to_uint64_t, sizeof(size_t_to_uint64_t), 1, file) != 1) {
-		fprintf(stderr, "Error writing position_size\n");
+		fprintf(stderr, "Error writing max_seq_len\n");
 		fclose(file);
 		return 1;
 	}
@@ -2137,6 +2232,12 @@ int SaveModel(const Model* model, const int with_gradients, const char* filepath
 
 	if (fwrite(&config->eps, sizeof(config->eps), 1, file) != 1) {
 		fprintf(stderr, "Error writing eps\n");
+		fclose(file);
+		return 1;
+	}
+
+	if (fwrite(&config->rope_theta, sizeof(config->rope_theta), 1, file) != 1) {
+		fprintf(stderr, "Error writing rope_theta\n");
 		fclose(file);
 		return 1;
 	}
@@ -2290,10 +2391,10 @@ Model* LoadModel(const char* filepath, const int use_mmap) {
 
 	Model* model = NULL;
 	{
-		size_t vocab_size, position_size, d_model, num_heads, num_layers, ffn_dim;
+		size_t vocab_size, max_seq_len, d_model, num_heads, num_layers, ffn_dim;
 
 		if (fread_size_param(&vocab_size, "vocab_size", file)) { fclose(file); return NULL; }
-		if (fread_size_param(&position_size, "position_size", file)) { fclose(file); return NULL; }
+		if (fread_size_param(&max_seq_len, "max_seq_len", file)) { fclose(file); return NULL; }
 		if (fread_size_param(&d_model, "d_model", file)) { fclose(file); return NULL; }
 		if (fread_size_param(&num_heads, "num_heads", file)) { fclose(file); return NULL; }
 		if (fread_size_param(&num_layers, "num_layers", file)) { fclose(file); return NULL; }
@@ -2306,10 +2407,17 @@ Model* LoadModel(const char* filepath, const int use_mmap) {
 			return NULL;
 		}
 
+		float rope_theta;
+		if (fread(&rope_theta, sizeof(rope_theta), 1, file) != 1) {
+			fprintf(stderr, "Error reading rope_theta\n");
+			fclose(file);
+			return NULL;
+		}
+
 		model = CreateModel(
-			vocab_size, position_size, d_model,
+			vocab_size, max_seq_len, d_model,
 			num_heads, num_layers, ffn_dim,
-			eps
+			eps, rope_theta
 		);
 		if(!model) {
 			fprintf(stderr, "Error create Model\n");
@@ -2333,7 +2441,7 @@ Model* LoadModel(const char* filepath, const int use_mmap) {
 		// import settings
 		size_t d_mod = config->d_model;
 		size_t vocd = config->vocab_size;
-		size_t posd = config->position_size;
+		size_t posd = config->max_seq_len;
 		size_t ffd = config->ffn_dim;
 		size_t size_model = weights->size_model;
 
@@ -2407,9 +2515,6 @@ Model* LoadModel(const char* filepath, const int use_mmap) {
 			// embedding
 			weights->embedding = &weights->data[bias];
 			bias += vocd * d_mod;
-			// positional
-			weights->positional = &weights->data[bias];
-			bias += posd * d_mod;
 			// layer
 			for (size_t layer = 0; layer < config->num_layers; layer++) {
 				// gamma1

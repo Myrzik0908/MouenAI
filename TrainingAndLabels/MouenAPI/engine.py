@@ -41,12 +41,13 @@ class Model:
 
         # Model* CreateModel(
         # 	const size_t vocab_size,
-        # 	const size_t position_size,
+        # 	const size_t max_seq_len,
         # 	const size_t d_model,
         # 	const size_t num_heads,
         # 	const size_t num_layers,
         # 	const size_t ffn_dim,
-        # 	const float eps
+        # 	const float eps,
+        #   const float rope_theta
         # );
         lib.CreateModel.argtypes = [
             ctypes.c_size_t,
@@ -56,6 +57,7 @@ class Model:
             ctypes.c_size_t,
             ctypes.c_size_t,
             ctypes.c_float,
+            ctypes.c_float
         ]
         lib.CreateModel.restype = ctypes.POINTER(ModelStruct)
 
@@ -189,23 +191,25 @@ class Model:
 
     def create(self,
                vocab_size: int,
-               position_size: int,
+               max_seq_len: int,
                d_model: int,
                num_heads: int,
                num_layers: int,
                ffn_dim: int,
-               eps: float
+               eps: float,
+               rope_theta: float
                ) -> None:
         if self._ptr is not None:
             raise RuntimeError("Model already exists in this object")
         ptr = self.lib.CreateModel(
             vocab_size,
-            position_size,
+            max_seq_len,
             d_model,
             num_heads,
             num_layers,
             ffn_dim,
-            eps
+            eps,
+            rope_theta
         )
         self.pin_ptr(ptr)
 

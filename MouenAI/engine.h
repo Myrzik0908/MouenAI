@@ -20,7 +20,7 @@ typedef enum : int {
 // Stores the model configuration
 typedef struct {
 	size_t vocab_size;      // user
-	size_t position_size;   // user
+	size_t max_seq_len;     // user
 	size_t d_model;         // user
 	size_t num_heads;       // user
 	size_t head_dim;        // automatically
@@ -29,6 +29,7 @@ typedef struct {
 	size_t ffn_dim;         // user
 	size_t layer_size;		// automatically
 	float eps;				// user
+	float rope_theta;       // user (for RoPE)
 } Config;
 
 // Stores model weights and gradients
@@ -38,7 +39,6 @@ typedef struct {
 
 	// encoding
 	float* embedding;
-	float* positional;
 	// layer
 	float* W_q;
 	float* W_k;
@@ -53,11 +53,15 @@ typedef struct {
 	// head
 	float* lm_head;
 
+	// rope_cache
+	float* rope_cache;
+	float* sin_cache;
+	float* cos_cache;
+
 #if MOUEN_TRAINING
 	float* grad;
 	// encoding
 	float* grad_embedding;
-	float* grad_positional;
 	// layer
 	float* grad_W_q;
 	float* grad_W_k;
@@ -171,7 +175,7 @@ int _build_type(void);
 /*
  * The function creates a model object and accepts the following parameters:
  * vocab_size – vocabulary size
- * position_size – maximum number of positions
+ * max_seq_len – maximum number of positions
  * d_model – layer dimensionality
  * num_heads – number of attention heads
  * num_layers – number of attention layers
@@ -180,12 +184,13 @@ int _build_type(void);
  */
 Model* CreateModel(
 	const size_t vocab_size,
-	const size_t position_size,
+	const size_t max_seq_len,
 	const size_t d_model, 
 	const size_t num_heads,
 	const size_t num_layers,
 	const size_t ffn_dim,
-	const float eps
+	const float eps, 
+	const float rope_theta
 );
 
 /*

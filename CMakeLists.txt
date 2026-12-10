@@ -1,10 +1,15 @@
 cmake_minimum_required(VERSION 3.20)
 project(Mouen_Engine VERSION 1.0 LANGUAGES C)
 
+if(WIN32)
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fms-extensions")
+endif()
+
 option(ENABLE_TRAINING "Build with support for MOUEN_TRAINING mode" OFF)
 
-set(CMAKE_C_STANDARD 99)
+set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS ON)
 
 if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)

@@ -2,6 +2,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#ifdef __INTELLISENSE__
+#undef SIZE_MAX
+#define SIZE_MAX ((size_t)-1)
+
+#undef UINT64_MAX
+#define UINT64_MAX ((uint64_t)-1)
+#endif
+
 typedef enum : int {
 	TOK_GREEDY = 0,
 } TokenizerType;

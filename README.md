@@ -2,7 +2,7 @@
 
 ---
 
-A transformer engine in C99 with OpenMP, cache-friendly data layout, and a Python layer via the C-API
+A transformer engine in C17 with OpenMP, cache-friendly data layout, and a Python layer via the C-API
 
 ---
 

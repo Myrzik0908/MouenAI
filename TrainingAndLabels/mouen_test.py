@@ -6,7 +6,7 @@ tok = Tokenizer(TokenizerType.TOK_GREEDY)
 
 # Example of creating a model and workspaces
 mod = Model()
-mod.create(2, 4096, 256, 8, 4, 1024, 1e-3, 10000.0)
+mod.create(2, 4096, 256, 8, 1, 1024, 1e-3, 10000.0)
 mod.init_model(0.02)
 mod.init_workspace(WorkspaceType.ENGINE_TRAINING, 512)
 mod.init_train()
@@ -14,20 +14,22 @@ mod.init_train()
 # About the model
 mod.show_details()
 
-# Simple educational examples(XOR)
-xor_x = [[0, 0], [1, 0], [0, 1], [1, 1]]
-xor_y = [[0], [1], [1], [0]]
+# Position test: the model should return the FIRST element (x[0])
+pos_x = [[0, 0], [1, 0], [0, 1], [1, 1]]
+pos_y = [[0], [1], [0], [1]]
 
 # Train loop
-for epoch in range(35):
+for epoch in range(50):
     glob_loss = 0
-    for i, y in enumerate(xor_y):
-        x = xor_x[i]
+    for i, y in enumerate(pos_y):
+        x = pos_x[i]
         # A zero-copy array (dtype: size_t) is passed to C.
-        arr = np.array([x[0], x[1], y[0]], dtype=engine_size_t)
+        arr = np.array([x[0], x[1], 0, y[0]], dtype=engine_size_t)
         label = np.array([0, 0, 1], dtype=np.uint8)  # last token
 
-        loss = mod.train_step(arr, arr, label)
+        inputs = arr[:-1]
+        targets = arr[1:]
+        loss = mod.train_step(inputs, targets, label)
         glob_loss += loss
 
     # AdamW optimizer step (lr, beta1, beta2, eps, weight_decay, grad_clip)

@@ -216,6 +216,8 @@ void ShowDetails(Model* self) {
 	printf("  - rope_theta(user): %f\n", config->rope_theta);
 	printf(" # Weights:\n");
 	printf("  - total: %zu\n", weights->size_model);
+	printf("  - rope cache: %p\n", weights->rope_cache);
+	aprintf(self->weights->rope_cache, 1, 5, "  * first 5");
 	printf("  - data pointer: %p\n", weights->data);
 	aprintf(self->weights->data, 1, 5, "  * first 5");
 #if MOUEN_TRAINING
@@ -340,7 +342,6 @@ void InitModel(
 	// import settings
 	size_t d_mod = config->d_model;
 	size_t vocd = config->vocab_size;
-	size_t posd = config->max_seq_len;
 	size_t ffd = config->ffn_dim;
 	size_t size_model = weights->size_model;
 
@@ -349,6 +350,8 @@ void InitModel(
 		fprintf(stderr, "Failed to allocate memory for the data array.\n");
 		return;
 	}
+
+	init_rope_cache(weights, config->max_seq_len, config->head_dim, config->rope_theta);
 
 	{
 		// Residual scale:
@@ -1704,8 +1707,8 @@ float TrainStep(
 	size_t numL = 0;
 #pragma omp parallel
 	{
-		// Calculate loss
-// 1. Compute loss (parallel reduction over tokens)
+	// Calculate loss
+	// 1. Compute loss (parallel reduction over tokens)
 #pragma omp for reduction(+:loss, numL)
 		for (size_t i = 0; i < inputs_size; i++) {
 			if (labels[i]) {
@@ -2444,6 +2447,8 @@ Model* LoadModel(const char* filepath, const int use_mmap) {
 		size_t posd = config->max_seq_len;
 		size_t ffd = config->ffn_dim;
 		size_t size_model = weights->size_model;
+
+		init_rope_cache(weights, config->max_seq_len, config->head_dim, config->rope_theta);
 
 		if (use_mmap_now) {
 #ifndef _WIN32
